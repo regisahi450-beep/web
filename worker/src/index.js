@@ -115,6 +115,12 @@ async function handleApi(request, env, pathname) {
         return json({ error: 'Invalid credentials' }, 401);
     }
 
+    // GET /api/clubs (public — no auth required)
+    if (method === 'GET' && pathname === '/api/clubs') {
+        const { rows } = await pool.query('SELECT * FROM clubs ORDER BY created_at DESC');
+        return json(rows);
+    }
+
     // Everything below requires a valid JWT
     const token = getToken(request);
     let user = null;
@@ -128,12 +134,6 @@ async function handleApi(request, env, pathname) {
     if (!user) return json({ error: 'Access denied' }, 401);
 
     const requireAdmin = () => (user.role === 'admin' ? null : json({ error: 'Only admins can do that' }, 403));
-
-    // GET /api/clubs  (public)
-    if (method === 'GET' && pathname === '/api/clubs') {
-        const { rows } = await pool.query('SELECT * FROM clubs ORDER BY created_at DESC');
-        return json(rows);
-    }
 
     // POST /api/clubs (admin)
     if (method === 'POST' && pathname === '/api/clubs') {
