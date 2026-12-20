@@ -1,254 +1,235 @@
-import express from 'express';
-import cors from 'cors';
+// ---------------------------------------------------------------------------
+// Cloudflare Worker — University Club Membership System
+// Serves the JSON API (Neon PostgreSQL) and the static frontend in one Worker
+// so the browser talks to a single origin (no CORS, no localhost hardcoding).
+//
+// Uses nodejs_compat_v2 so `pg`, `jsonwebtoken` and `bcryptjs` all work.
+// ---------------------------------------------------------------------------
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
 import { Pool } from 'pg';
 
-// ---------------------------------------------------------------------------
-// Express app (API)
-// ---------------------------------------------------------------------------
-const app = express();
 const SECRET_KEY = 'university_club_system_secret_2026';
-let dbPool = null;
 
-// Lazy pg pool (created per-worker; Workers isolate per-request by default,
-// so we attach the pool to the global scope to reuse the TCP connection).
+// --- Neon pg pool (persisted on globalThis so the TCP connection survives
+//     between requests within the same isolate) ---
 function getPool(env) {
-    if (dbPool) return dbPool;
-    dbPool = new Pool({
-        connectionString: env.DATABASE_URL,
-        ssl: { rejectUnauthorized: false },
-        max: 5,
-        idleTimeoutMillis: 30000
+    if (!globalThis.__pool) {
+        globalThis.__pool = new Pool({
+            connectionString: env.DATABASE_URL,
+            ssl: { rejectUnauthorized: false },
+            max: 5,
+            idleTimeoutMillis: 30000
+        });
+        globalThis.__pool.on('error', (e) => console.error('pg pool error', e.message));
+    }
+    return globalThis.__pool;
+}
+
+let schemaPromise = null;
+function ensureSchema(env) {
+    if (!schemaPromise) {
+        schemaPromise = (async () => {
+            const pool = getPool(env);
+            await pool.query(`
+                CREATE TABLE IF NOT EXISTS users (
+                    id SERIAL PRIMARY KEY,
+                    name VARCHAR(100) NOT NULL,
+                    email VARCHAR(100) UNIQUE NOT NULL,
+                    password TEXT NOT NULL,
+                    role VARCHAR(20) DEFAULT 'student',
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )`);
+            await pool.query(`
+                CREATE TABLE IF NOT EXISTS clubs (
+                    id SERIAL PRIMARY KEY,
+                    name VARCHAR(100) NOT NULL,
+                    description TEXT,
+                    category VARCHAR(50),
+                    created_by INTEGER REFERENCES users(id),
+                    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+                )`);
+            await pool.query(`
+                CREATE TABLE IF NOT EXISTS memberships (
+                    id SERIAL PRIMARY KEY,
+                    user_id INTEGER REFERENCES users(id),
+                    club_id INTEGER REFERENCES clubs(id),
+                    status VARCHAR(20) DEFAULT 'pending',
+                    applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+                    UNIQUE(user_id, club_id)
+                )`);
+        })().catch((err) => {
+            schemaPromise = null; // retry on the next request
+            console.error('schema init failed:', err.message);
+            throw err;
+        });
+    }
+    return schemaPromise;
+}
+
+// --- Helpers ---
+function json(data, status = 200) {
+    return new Response(JSON.stringify(data), {
+        status,
+        headers: { 'Content-Type': 'application/json' }
     });
-    // Keep-alive: Neon pooler drops idle connections
-    dbPool.on('error', (err) => console.error('pg pool error', err.message));
-    return dbPool;
 }
 
-async function initSchema(env) {
+function getToken(request) {
+    const header = request.headers.get('authorization') || '';
+    return header.startsWith('Bearer ') ? header.slice(7) : null;
+}
+
+function readBody(request) {
+    return request.json().catch(() => ({}));
+}
+
+// --- Authenticated API router ---
+async function handleApi(request, env, pathname, segments) {
     const pool = getPool(env);
-    await pool.query(`
-        CREATE TABLE IF NOT EXISTS users (
-            id SERIAL PRIMARY KEY,
-            name VARCHAR(100) NOT NULL,
-            email VARCHAR(100) UNIQUE NOT NULL,
-            password TEXT NOT NULL,
-            role VARCHAR(20) DEFAULT 'student',
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    `);
-    await pool.query(`
-        CREATE TABLE IF NOT EXISTS clubs (
-            id SERIAL PRIMARY KEY,
-            name VARCHAR(100) NOT NULL,
-            description TEXT,
-            category VARCHAR(50),
-            created_by INTEGER REFERENCES users(id),
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-    `);
-    await pool.query(`
-        CREATE TABLE IF NOT EXISTS memberships (
-            id SERIAL PRIMARY KEY,
-            user_id INTEGER REFERENCES users(id),
-            club_id INTEGER REFERENCES clubs(id),
-            status VARCHAR(20) DEFAULT 'pending',
-            applied_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            UNIQUE(user_id, club_id)
-        )
-    `);
-    console.log('Neon schema verified');
-}
+    const method = request.method;
 
-app.use(cors());
-app.use(express.json());
-
-// Authentication middleware
-const authenticate = (req, res, next) => {
-    const token = req.headers['authorization']?.split(' ')[1];
-    if (!token) return res.status(401).json({ error: 'Access denied' });
-    try {
-        req.user = jwt.verify(token, SECRET_KEY);
-        next();
-    } catch (err) {
-        res.status(400).json({ error: 'Invalid token' });
+    // Public: login / register
+    if (method === 'POST' && pathname === '/api/auth/register') {
+        const { name, email, password, role } = await readBody(request);
+        try {
+            const hash = await bcrypt.hash(password, 10);
+            const { rows: [user] } = await pool.query(
+                'INSERT INTO users (name, email, password, role) VALUES ($1,$2,$3,$4) RETURNING id, name, email, role',
+                [name, email, hash, role || 'student']
+            );
+            const token = jwt.sign({ id: user.id, role: user.role, name: user.name }, SECRET_KEY);
+            return json({ token, user }, 201);
+        } catch (err) {
+            if (err.code === '23505') return json({ error: 'Email already exists' }, 400);
+            console.error(err);
+            return json({ error: 'Registration failed' }, 500);
+        }
     }
-};
 
-// --- AUTH ROUTES ---
-
-app.post('/api/auth/register', async (req, res) => {
-    const { name, email, password, role } = req.body;
-    const pool = getPool(req.env);
-    try {
-        const hashedPassword = await bcrypt.hash(password, 10);
-        const result = await pool.query(
-            `INSERT INTO users (name, email, password, role)
-             VALUES ($1, $2, $3, $4) RETURNING id, name, email, role`,
-            [name, email, hashedPassword, role || 'student']
-        );
-        const user = result.rows[0];
-        const token = jwt.sign({ id: user.id, role: user.role, name: user.name }, SECRET_KEY);
-        res.status(201).json({ token, user });
-    } catch (err) {
-        if (err.code === '23505') return res.status(400).json({ error: 'Email already exists' });
-        console.error(err);
-        res.status(500).json({ error: 'Registration failed' });
-    }
-});
-
-app.post('/api/auth/login', async (req, res) => {
-    const { email, password } = req.body;
-    const pool = getPool(req.env);
-    try {
+    if (method === 'POST' && pathname === '/api/auth/login') {
+        const { email, password } = await readBody(request);
         const { rows: [user] } = await pool.query('SELECT * FROM users WHERE email = $1', [email]);
         if (user && await bcrypt.compare(password, user.password)) {
             const token = jwt.sign({ id: user.id, role: user.role, name: user.name }, SECRET_KEY);
-            res.json({ token, user: { id: user.id, name: user.name, email: user.email, role: user.role } });
-        } else {
-            res.status(401).json({ error: 'Invalid credentials' });
+            return json({ token, user: { id: user.id, name: user.name, email: user.email, role: user.role } });
         }
-    } catch (err) {
-        console.error(err);
-        res.status(500).json({ error: 'Login failed' });
+        return json({ error: 'Invalid credentials' }, 401);
     }
-});
 
-// --- CLUB ROUTES ---
-
-app.get('/api/clubs', async (req, res) => {
-    try {
-        const { rows } = await getPool(req.env).query('SELECT * FROM clubs ORDER BY created_at DESC');
-        res.json(rows);
-    } catch (err) {
-        console.error(err);
-        res.status(500).json({ error: 'Failed to fetch clubs' });
+    // Everything below requires a valid JWT
+    const token = getToken(request);
+    let user = null;
+    if (token) {
+        try {
+            user = jwt.verify(token, SECRET_KEY);
+        } catch {
+            return json({ error: 'Invalid token' }, 400);
+        }
     }
-});
+    if (!user) return json({ error: 'Access denied' }, 401);
 
-app.post('/api/clubs', authenticate, async (req, res) => {
-    if (req.user.role !== 'admin') return res.status(403).json({ error: 'Only admins can create clubs' });
-    const { name, description, category } = req.body;
-    try {
-        const result = await getPool(req.env).query(
-            `INSERT INTO clubs (name, description, category, created_by)
-             VALUES ($1, $2, $3, $4) RETURNING *`,
-            [name, description || '', category || 'Other', req.user.id]
+    const requireAdmin = () => (user.role === 'admin' ? null : json({ error: 'Only admins can do that' }, 403));
+
+    // GET /api/clubs  (public)
+    if (method === 'GET' && pathname === '/api/clubs') {
+        const { rows } = await pool.query('SELECT * FROM clubs ORDER BY created_at DESC');
+        return json(rows);
+    }
+
+    // POST /api/clubs (admin)
+    if (method === 'POST' && pathname === '/api/clubs') {
+        const guard = requireAdmin();
+        if (guard) return guard;
+        const { name, description, category } = await readBody(request);
+        const { rows: [club] } = await pool.query(
+            'INSERT INTO clubs (name, description, category, created_by) VALUES ($1,$2,$3,$4) RETURNING *',
+            [name, description || '', category || 'Other', user.id]
         );
-        res.status(201).json(result.rows[0]);
-    } catch (err) {
-        console.error(err);
-        res.status(500).json({ error: 'Failed to create club' });
+        return json(club, 201);
     }
-});
 
-// --- MEMBERSHIP ROUTES ---
+    // POST /api/memberships/apply
+    if (method === 'POST' && pathname === '/api/memberships/apply') {
+        const { club_id } = await readBody(request);
+        try {
+            await pool.query('INSERT INTO memberships (user_id, club_id) VALUES ($1,$2)', [user.id, parseInt(club_id)]);
+            return json({ message: 'Application submitted' }, 201);
+        } catch (err) {
+            if (err.code === '23505') return json({ error: 'Already applied to this club' }, 400);
+            if (err.code === '23503') return json({ error: 'Club not found' }, 404);
+            console.error(err);
+            return json({ error: 'Failed to submit application' }, 500);
+        }
+    }
 
-app.post('/api/memberships/apply', authenticate, async (req, res) => {
-    const { club_id } = req.body;
-    try {
-        await getPool(req.env).query(
-            'INSERT INTO memberships (user_id, club_id) VALUES ($1, $2)',
-            [req.user.id, parseInt(club_id)]
+    // GET /api/memberships/my
+    if (method === 'GET' && pathname === '/api/memberships/my') {
+        const { rows } = await pool.query(
+            'SELECT m.*, c.name AS club_name, c.category FROM memberships m JOIN clubs c ON m.club_id = c.id WHERE m.user_id = $1 ORDER BY m.applied_at DESC',
+            [user.id]
         );
-        res.status(201).json({ message: 'Application submitted' });
-    } catch (err) {
-        if (err.code === '23505') return res.status(400).json({ error: 'Already applied to this club' });
-        if (err.code === '23503') return res.status(404).json({ error: 'Club not found' });
-        console.error(err);
-        res.status(500).json({ error: 'Failed to submit application' });
+        return json(rows);
     }
-});
 
-app.get('/api/memberships/my', authenticate, async (req, res) => {
-    try {
-        const { rows } = await getPool(req.env).query(
-            `SELECT m.*, c.name AS club_name, c.category
-             FROM memberships m JOIN clubs c ON m.club_id = c.id
-             WHERE m.user_id = $1 ORDER BY m.applied_at DESC`,
-            [req.user.id]
-        );
-        res.json(rows);
-    } catch (err) {
-        console.error(err);
-        res.status(500).json({ error: 'Failed to fetch memberships' });
-    }
-});
-
-app.get('/api/memberships/pending', authenticate, async (req, res) => {
-    if (req.user.role !== 'admin') return res.status(403).json({ error: 'Forbidden' });
-    try {
-        const { rows } = await getPool(req.env).query(
-            `SELECT m.id, m.status, m.applied_at,
-                    u.name AS user_name, u.email AS user_email,
-                    c.name AS club_name
+    // GET /api/memberships/pending (admin)
+    if (method === 'GET' && pathname === '/api/memberships/pending') {
+        const guard = requireAdmin();
+        if (guard) return guard;
+        const { rows } = await pool.query(
+            `SELECT m.id, m.status, m.applied_at, u.name AS user_name, u.email AS user_email, c.name AS club_name
              FROM memberships m
              JOIN users u ON m.user_id = u.id
              JOIN clubs c ON m.club_id = c.id
              WHERE m.status = 'pending'
              ORDER BY m.applied_at DESC`
         );
-        res.json(rows);
-    } catch (err) {
-        console.error(err);
-        res.status(500).json({ error: 'Failed to fetch pending applications' });
+        return json(rows);
     }
-});
 
-app.patch('/api/memberships/:id', authenticate, async (req, res) => {
-    if (req.user.role !== 'admin') return res.status(403).json({ error: 'Forbidden' });
-    const { status } = req.body;
-    if (!['approved', 'rejected', 'pending'].includes(status)) {
-        return res.status(400).json({ error: 'Invalid status' });
-    }
-    try {
-        const result = await getPool(req.env).query(
-            'UPDATE memberships SET status = $1 WHERE id = $2 RETURNING id',
-            [status, parseInt(req.params.id)]
+    // PATCH /api/memberships/:id (admin)
+    const membershipMatch = pathname.match(/^\/api\/memberships\/(\d+)$/);
+    if (method === 'PATCH' && membershipMatch) {
+        const guard = requireAdmin();
+        if (guard) return guard;
+        const { status } = await readBody(request);
+        if (!['approved', 'rejected', 'pending'].includes(status)) {
+            return json({ error: 'Invalid status' }, 400);
+        }
+        const { rowCount } = await pool.query(
+            'UPDATE memberships SET status = $1 WHERE id = $2',
+            [status, membershipMatch[1]]
         );
-        if (result.rowCount === 0) return res.status(404).json({ error: 'Membership not found' });
-        res.json({ message: 'Status updated' });
-    } catch (err) {
-        console.error(err);
-        res.status(500).json({ error: 'Failed to update membership' });
+        if (rowCount === 0) return json({ error: 'Membership not found' }, 404);
+        return json({ message: 'Status updated' });
     }
-});
 
-// ---------------------------------------------------------------------------
-// Cloudflare Worker entry: API + static frontend (same-origin, no CORS needed
-// in the browser, no localhost hardcoding)
-// ---------------------------------------------------------------------------
-
-// Schema init runs once per worker isolate (cached in globalThis), API routes
-// await it so tables exist before first query.
-let initPromise = null;
-function ensureSchema(env) {
-    if (!initPromise) {
-        initPromise = initSchema(env).catch((err) => {
-            initPromise = null; // allow retry on next request
-            console.error('schema init failed:', err.message);
-        });
-    }
-    return initPromise;
+    return json({ error: 'Not found' }, 404);
 }
 
+// --- Worker entry point ---
 export default {
     async fetch(request, env) {
         const url = new URL(request.url);
 
+        // JSON API
         if (url.pathname.startsWith('/api/')) {
-            await ensureSchema(env);
-            return app.fetch(request, env);
+            try {
+                await ensureSchema(env);
+                return await handleApi(request, env, url.pathname, url.pathname.split('/'));
+            } catch (err) {
+                console.error(err);
+                return json({ error: 'Internal server error' }, 500);
+            }
         }
 
-        // Static frontend assets (Wrangler assets binding)
+        // Static frontend (Wrangler assets binding)
         if (env.ASSETS) {
             const asset = await env.ASSETS.fetch(request);
             if (asset.status !== 404) return asset;
-            // SPA fallback: unknown non-API routes serve the dashboard
+            // SPA fallback
             if (request.method === 'GET' && url.pathname !== '/index.html') {
-                return env.ASSETS.fetch(new Request(new URL('/index.html', url.origin)));
+                return await env.ASSETS.fetch(new Request(new URL('/index.html', url.origin)));
             }
             return asset;
         }

@@ -3,7 +3,7 @@
   "name": "university-club-system",
   "main": "src/index.js",
   "compatibility_date": "2025-01-01",
-  "compatibility_flags": ["nodejs_compat"],
+  "compatibility_flags": ["nodejs_compat_v2"],
   "assets": {
     "binding": "ASSETS",
     "directory": "./static"
