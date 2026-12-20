@@ -3,19 +3,23 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
     const email = document.getElementById('login-email').value;
     const password = document.getElementById('login-password').value;
 
-    const res = await fetch('/api/auth/login', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password })
-    });
-    const data = await res.json();
+    try {
+        const res = await fetch('http://localhost:5000/api/auth/login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ email, password })
+        });
+        const data = await res.json();
 
-    if (res.ok) {
-        localStorage.setItem('token', data.token);
-        localStorage.setItem('user', JSON.stringify(data.user));
-        showDashboard();
-    } else {
-        alert(data.error || 'Login failed');
+        if (res.ok) {
+            localStorage.setItem('token', data.token);
+            localStorage.setItem('user', JSON.stringify(data.user));
+            window.location.href = 'dashboard.html';
+        } else {
+            alert(data.error || 'Login failed');
+        }
+    } catch (err) {
+        alert('Cannot connect to server. Make sure the backend is running.');
     }
 });
 
@@ -26,31 +30,47 @@ document.getElementById('register-form').addEventListener('submit', async (e) =>
     const password = document.getElementById('reg-password').value;
     const role = document.getElementById('reg-role').value;
 
-    const res = await fetch('/api/auth/register', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, email, password, role })
-    });
-    const data = await res.json();
+    try {
+        const res = await fetch('http://localhost:5000/api/auth/register', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ name, email, password, role })
+        });
+        const data = await res.json();
 
-    if (res.ok) {
-        alert('Registration successful! Please login.');
-        toggleAuthForms();
-    } else {
-        alert(data.error || 'Registration failed');
+        if (res.ok) {
+            alert('Registration successful! Please sign in.');
+            toggleAuthForms();
+        } else {
+            alert(data.error || 'Registration failed');
+        }
+    } catch (err) {
+        alert('Cannot connect to server. Make sure the backend is running.');
     }
 });
 
+document.getElementById('show-register').addEventListener('click', (e) => {
+    e.preventDefault();
+    toggleAuthForms();
+});
+
+document.getElementById('show-login').addEventListener('click', (e) => {
+    e.preventDefault();
+    toggleAuthForms();
+});
+
 function toggleAuthForms() {
-    const loginBox = document.getElementById('auth-box');
-    loginBox.classList.toggle('register-mode');
-
     const title = document.getElementById('auth-title');
-    title.textContent = title.textContent === 'Login' ? 'Register' : 'Login';
+    const subtitle = document.getElementById('auth-subtitle');
 
-    const btn = loginBox.querySelector('button');
-    btn.textContent = btn.textContent === 'Login' ? 'Register' : 'Login';
+    if (title.textContent === 'Welcome Back') {
+        title.textContent = 'Create Account';
+        subtitle.textContent = 'Join the university club system';
+    } else {
+        title.textContent = 'Welcome Back';
+        subtitle.textContent = 'Sign in to your university club account';
+    }
 
-    const forms = loginBox.querySelectorAll('form');
-    forms.forEach(f => f.classList.toggle('hidden'));
+    document.getElementById('login-form').classList.toggle('hidden');
+    document.getElementById('register-form').classList.toggle('hidden');
 }
