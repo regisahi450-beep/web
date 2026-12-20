@@ -1,4 +1,4 @@
-const API_BASE = ''; // same-origin: API and frontend are hosted together on Cloudflare
+// API_BASE is defined in config.js (loaded before this file)
 
 function authHeaders() {
     return { 'Authorization': `Bearer ${localStorage.getItem('token')}` };

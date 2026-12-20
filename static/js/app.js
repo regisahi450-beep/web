@@ -1,4 +1,4 @@
-const API_BASE = ''; // same-origin: API and frontend are hosted together on Cloudflare
+// API_BASE is defined in config.js (loaded before this file)
 
 document.getElementById('login-form').addEventListener('submit', async (e) => {
     e.preventDefault();

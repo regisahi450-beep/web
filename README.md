@@ -8,33 +8,71 @@ A web application for managing university club memberships — students browse a
 
 | Layer | Technology |
 |---|---|
-| Frontend | Vanilla HTML, CSS, JavaScript (static assets) |
-| Backend | Cloudflare Worker — plain `fetch`/`Response` API (no framework), `nodejs_compat_v2` |
+| Frontend | Vanilla HTML, CSS, JavaScript (static files) |
+| Frontend hosting | [Cloudflare Pages](https://pages.cloudflare.com) — static site |
+| Backend | Cloudflare Worker — plain `fetch`/`Response` JSON API (no framework), `nodejs_compat_v2` |
 | Database | PostgreSQL on [Neon](https://neon.tech) via the `pg` driver |
-| Hosting | Cloudflare Workers — a single Worker serves the API *and* the static frontend, so everything is same-origin (no CORS, no hardcoded localhost) |
 | Auth | JWT (`jsonwebtoken`) + bcryptjs password hashing, role-based access (student / admin) |
 
-## How it works
+## Repository layout
 
-`src/index.js` exports one Worker `fetch` handler:
-
-1. Any request to `/api/*` is routed to the JSON API (JWT middleware inline, parameterized SQL).
-2. All other requests fall through to `env.ASSETS` (the `static/` folder), with an SPA fallback to `index.html`.
-3. A single `pg` connection pool is persisted on `globalThis` so the Neon TCP connection is reused across requests; the three tables are created automatically on the first API request.
-
-## Local Development
-
-```bash
-npm install
-
-# 1. Create a local .env file (gitignored):
-#    DATABASE_URL=postgresql://neondb_owner:YOUR_KEY@ep-xxx-pooler.c-5.aws.neon.tech/neondb?sslmode=require
-
-# 2. Run the Worker locally (serves frontend + API on http://localhost:8787):
-npx wrangler dev
+```
+static/          → Cloudflare Pages site (HTML/CSS/JS frontend)
+worker/          → Cloudflare Worker (API only, talks to Neon)
+  src/index.js   → the fetch handler + routes
+  wrangler.jsonc → Worker config
 ```
 
-> Wrangler reads `DATABASE_URL` from `.env` for local dev. The `nodejs_compat_v2` flag (set in `wrangler.jsonc`) is what allows `pg` to open a real TCP connection to Neon from the Worker.
+The frontend calls the API cross-origin (Pages → Worker), so the Worker sends CORS headers. The API URL is configured in **one place**: `static/js/config.js` (`API_BASE`).
+
+## Deploying (2 steps)
+
+### 1. Deploy the API Worker
+
+```bash
+cd worker
+npm install
+npx wrangler login
+npx wrangler deploy
+
+# Set your Neon connection string as a Worker secret (never committed to git):
+npx wrangler secret put DATABASE_URL
+#   paste the connection string when prompted
+#   verify: npx wrangler secret list
+```
+
+Wrangler prints the Worker URL (e.g. `https://university-club-system.<your-account>.workers.dev`).
+
+### 2. Put the Worker URL in the frontend
+
+Open `static/js/config.js` and replace the placeholder:
+
+```js
+const API_BASE = 'https://university-club-system.<your-account>.workers.dev';
+```
+
+### 3. Deploy the frontend to Cloudflare Pages
+
+In the Cloudflare dashboard: **Workers & Pages → Create → Pages → Connect to Git**, select this repo:
+
+- Build command: *(leave empty)*
+- Build output directory: `static`
+
+Or from the CLI:
+
+```bash
+npx wrangler pages deploy static --project-name=university-club-system
+```
+
+Pages builds on git push, so any change to `static/` redeploys automatically; the API redeploy only when you run `wrangler deploy` from `worker/`.
+
+## How the API works
+
+`worker/src/index.js` exports one Worker `fetch` handler:
+
+1. Requests under `/api/*` hit the JSON routes (inline JWT auth, parameterized SQL).
+2. CORS headers are added to every response (`OPTIONS` preflight handled), so the Pages site can call the Worker.
+3. A single `pg` pool is persisted on `globalThis` so the Neon TCP connection is reused across requests; the three tables are created automatically on the first API request.
 
 ## API Endpoints
 
@@ -51,31 +89,30 @@ npx wrangler dev
 
 Database tables (`users`, `clubs`, `memberships`) are created automatically on first API request.
 
-## Deploying to Cloudflare
+> To create the first **admin** account, register with `"role": "admin"`, or update a row in Neon: `UPDATE users SET role='admin' WHERE id=1;`
 
-This is a **Cloudflare Worker**, not a Pages project — do *not* deploy it to Pages (Pages is static-only and cannot run the API).
+## Local Development
 
 ```bash
-# 1. Log in
-npx wrangler login
+cd worker
+npm install
 
-# 2. Deploy (frontend + API as one Worker)
-npx wrangler deploy
+# 1. Create worker/.env (gitignored):
+#    DATABASE_URL=postgresql://neondb_owner:YOUR_KEY@ep-xxx-pooler.c-5.aws.neon.tech/neondb?sslmode=require
 
-# 3. Set your Neon connection string as a Worker secret (never committed to git):
-npx wrangler secret put DATABASE_URL
-#   then paste the connection string when prompted.
-#   Verify: npx wrangler secret list
+# 2. Run the API locally (http://localhost:8787):
+npx wrangler dev
 ```
 
-Your app will be live at `https://university-club-system.<your-account>.workers.dev`.
+For the frontend, just open `static/index.html` (or run any static server in `static/`) and point `API_BASE` in `config.js` at `http://localhost:8787`.
 
-> To create the first **admin** account, register with `"role": "admin"` in the request body, or update a student row in Neon: `UPDATE users SET role='admin' WHERE id=1;`
+> The `nodejs_compat_v2` flag (in `worker/wrangler.jsonc`) is what allows `pg` to open a real TCP connection to Neon from the Worker.
 
 ## Security Notes
 
-- `.env` is gitignored — `DATABASE_URL` lives in a Worker secret, never in the repo.
+- `DATABASE_URL` lives in a Worker secret (and `.env` locally, which is gitignored) — never in the repo.
 - Passwords are hashed with bcryptjs (10 rounds); the DB stores only the hash.
 - All user input goes through parameterized SQL queries (no SQL injection).
 - JWTs are verified on every authenticated route; admin-only routes check the role claim.
-- `SECRET_KEY` is currently hardcoded in `src/index.js` — for production, move it to a Worker secret and read it from `env`.
+- `SECRET_KEY` is currently hardcoded in `worker/src/index.js` — for production, move it to a Worker secret and read it from `env`.
+- Optionally set the `ALLOWED_ORIGIN` Worker secret to your Pages URL to restrict CORS to your own site instead of `*`.
