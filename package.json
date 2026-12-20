@@ -1,0 +1,22 @@
+{
+  "name": "university-club-system",
+  "version": "1.0.0",
+  "description": "University Club Membership System - Cloudflare Worker + Neon PostgreSQL",
+  "type": "module",
+  "main": "src/index.js",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "secret": "wrangler secret put"
+  },
+  "dependencies": {
+    "bcryptjs": "^3.0.2",
+    "cors": "^2.8.5",
+    "express": "^5.3.0",
+    "jsonwebtoken": "^9.0.2",
+    "pg": "^8.16.0"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

@@ -1,10 +1,12 @@
+const API_BASE = ''; // same-origin: API and frontend are hosted together on Cloudflare
+
 document.getElementById('login-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const email = document.getElementById('login-email').value;
     const password = document.getElementById('login-password').value;
 
     try {
-        const res = await fetch('http://localhost:5000/api/auth/login', {
+        const res = await fetch(API_BASE + '/api/auth/login', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ email, password })
@@ -14,7 +16,7 @@ document.getElementById('login-form').addEventListener('submit', async (e) => {
         if (res.ok) {
             localStorage.setItem('token', data.token);
             localStorage.setItem('user', JSON.stringify(data.user));
-            window.location.href = 'dashboard.html';
+            window.location.href = '/dashboard.html';
         } else {
             alert(data.error || 'Login failed');
         }
@@ -31,7 +33,7 @@ document.getElementById('register-form').addEventListener('submit', async (e) =>
     const role = document.getElementById('reg-role').value;
 
     try {
-        const res = await fetch('http://localhost:5000/api/auth/register', {
+        const res = await fetch(API_BASE + '/api/auth/register', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ name, email, password, role })
@@ -41,6 +43,7 @@ document.getElementById('register-form').addEventListener('submit', async (e) =>
         if (res.ok) {
             alert('Registration successful! Please sign in.');
             toggleAuthForms();
+            document.getElementById('login-email').value = email;
         } else {
             alert(data.error || 'Registration failed');
         }
