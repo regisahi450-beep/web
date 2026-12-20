@@ -1,7 +1,11 @@
 {
   "$schema": "node_modules/wrangler/config-schema.js",
-  "name": "university-club-system",
+  "name": "web",
   "main": "src/index.js",
   "compatibility_date": "2025-01-01",
-  "compatibility_flags": ["nodejs_compat_v2"]
+  "compatibility_flags": ["nodejs_compat_v2"],
+  "assets": {
+    "binding": "ASSETS",
+    "directory": "../static"
+  }
 }

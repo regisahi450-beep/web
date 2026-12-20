@@ -1,4 +1,5 @@
-// Where the Cloudflare Worker API lives.
-// After `npx wrangler deploy`, Wrangler prints the URL — put it here (one place only).
-// Example: 'https://university-club-system.regisahi450-beep.workers.dev'
-const API_BASE = 'https://university-club-system.<YOUR-ACCOUNT>.workers.dev';
+// API base URL for the frontend.
+// The Worker serves the frontend and the API on the same origin, so this is
+// empty (relative paths). If you ever split the API onto a different Worker
+// or host, set this to its full URL, e.g. 'https://web.regisahi450.workers.dev'.
+const API_BASE = '';

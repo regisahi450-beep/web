@@ -1,7 +1,7 @@
 // ---------------------------------------------------------------------------
-// Cloudflare Worker — API only (the static frontend lives on Cloudflare Pages)
-// Talks to Neon PostgreSQL via `pg` with nodejs_compat_v2.
-// CORS is enabled so the Pages-hosted frontend can call this Worker.
+// Cloudflare Worker — API + static frontend in one Worker (same-origin)
+// Frontend lives in static/, API talks to Neon PostgreSQL via `pg`
+// (nodejs_compat_v2). No CORS needed — browser and API share one origin.
 // ---------------------------------------------------------------------------
 import jwt from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
@@ -73,25 +73,6 @@ function json(data, status = 200) {
     });
 }
 
-function corsHeaders(env) {
-    return {
-        'Access-Control-Allow-Origin': env.ALLOWED_ORIGIN || '*',
-        'Access-Control-Allow-Methods': 'GET, POST, PATCH, OPTIONS',
-        'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-        'Access-Control-Max-Age': '86400'
-    };
-}
-
-function withCors(response, env) {
-    const headers = new Headers(response.headers);
-    Object.entries(corsHeaders(env)).forEach(([k, v]) => headers.set(k, v));
-    return new Response(response.body, {
-        status: response.status,
-        statusText: response.statusText,
-        headers
-    });
-}
-
 function getToken(request) {
     const header = request.headers.get('authorization') || '';
     return header.startsWith('Bearer ') ? header.slice(7) : null;
@@ -101,7 +82,7 @@ function readBody(request) {
     return request.json().catch(() => ({}));
 }
 
-// --- Authenticated API router ---
+// --- API router ---
 async function handleApi(request, env, pathname) {
     const pool = getPool(env);
     const method = request.method;
@@ -224,30 +205,33 @@ async function handleApi(request, env, pathname) {
     return json({ error: 'Not found' }, 404);
 }
 
-// --- Worker entry point (API only; the frontend is served by Cloudflare Pages) ---
+// --- Worker entry point ---
 export default {
     async fetch(request, env) {
         const url = new URL(request.url);
 
-        if (!url.pathname.startsWith('/api/')) {
-            return new Response(JSON.stringify({ error: 'Not found' }), {
-                status: 404,
-                headers: { 'Content-Type': 'application/json', ...corsHeaders(env) }
-            });
+        // JSON API
+        if (url.pathname.startsWith('/api/')) {
+            try {
+                await ensureSchema(env);
+                return await handleApi(request, env, url.pathname);
+            } catch (err) {
+                console.error(err);
+                return json({ error: 'Internal server error' }, 500);
+            }
         }
 
-        // CORS preflight from the Pages-hosted frontend
-        if (request.method === 'OPTIONS') {
-            return new Response(null, { status: 204, headers: corsHeaders(env) });
+        // Static frontend (assets binding)
+        if (env.ASSETS) {
+            const asset = await env.ASSETS.fetch(request);
+            if (asset.status !== 404) return asset;
+            // SPA fallback
+            if (request.method === 'GET') {
+                return await env.ASSETS.fetch(new Request(new URL('/index.html', url.origin)));
+            }
+            return asset;
         }
 
-        try {
-            await ensureSchema(env);
-            const response = await handleApi(request, env, url.pathname);
-            return withCors(response, env);
-        } catch (err) {
-            console.error(err);
-            return withCors(json({ error: 'Internal server error' }, 500), env);
-        }
+        return new Response('Not Found', { status: 404 });
     }
 };
